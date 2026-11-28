@@ -28,7 +28,7 @@ jobs:
           KEY_PASS: argus1234
         run: |
           keytool -genkey -v -keystore argus.keystore -alias argus -keyalg RSA -keysize 2048 -validity 10000 -storepass $KS_PASS -keypass $KEY_PASS -dname "CN=ArgusRF, OU=Tactical, O=Argus, L=MX, ST=MOR, C=MX"
-          gradle assembleRelease
+          gradle assembleRelease --info
 
       - name: Subir APK listo para descargar
         uses: actions/upload-artifact@v4

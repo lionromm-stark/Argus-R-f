@@ -1,12 +1,18 @@
-<manifest xmlns:android="http://android.com">
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://android.com"
+    xmlns:tools="http://android.com">
+
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+
     <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
     <uses-feature android:name="android.hardware.sensor.compass" android:required="false"/>
+    <uses-feature android:name="android.hardware.camera" android:required="false"/>
 
     <queries>
         <intent>
@@ -18,6 +24,7 @@
         android:largeHeap="true"
         android:hardwareAccelerated="true"
         android:allowBackup="false"
+        tools:replace="android:allowBackup"
         android:label="ARGUS RF"
         android:theme="@style/Theme.Argus">
         <activity
