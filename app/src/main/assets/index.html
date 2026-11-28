@@ -1,0 +1,225 @@
+argus-rf/
+├── app/build.gradle.kts
+├── app/src/main/AndroidManifest.xml
+├── app/src/main/java/com/argusrf/tactical/
+│   ├── MainActivity.kt          # WebView + bridge nativo
+│   ├── ArgusBridge.kt           # @JavascriptInterface
+│   ├── sensor/SensorSource.kt   # interfaz + impl. Audio/Wifi/Serial
+│   ├── sensor/AudioSource.kt
+│   ├── sensor/WifiSource.kt
+│   ├── sensor/SerialSdrSource.kt
+│   ├── radar/Triangulator.kt    # solver ENU + CEP
+│   ├── voice/Transcriber.kt
+│   └── thermal/ThermalSource.kt
+├── app/src/main/assets/index.html   # el HTML de arriba, tal cual
+└── app/src/main/res/xml/usb_device_filter.xmlplugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+
+android {
+    namespace = "com.argusrf.tactical"
+    compileSdk = 35
+    defaultConfig {
+        applicationId = "com.argusrf.tactical"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+    signingConfigs {
+        create("rel") {
+            storeFile = file("../argus.keystore")
+            storePassword = System.getenv("KS_PASS")
+            keyAlias = "argus"
+            keyPassword = System.getenv("KEY_PASS")
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("rel")
+        }
+    }
+    compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
+    implementation("com.google.android.play: billing-ktx:7.1.1")   // quitar si no monetizas aún
+}<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <uses-feature android:name="android.hardware.sensor.compass" android:required="false"/>
+
+    <application
+        android:largeHeap="true"
+        android:hardwareAccelerated="true"
+        android:allowBackup="false"
+        android:label="ARGUS RF"
+        android:theme="@style/Theme.Argus">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/>
+            </intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/usb_device_filter"/>
+        </activity>
+    </application>
+</manifest>package com.argusrf.tactical
+
+import android.Manifest
+import android.os.Bundle
+import android.webkit.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.webkit.WebViewAssetLoader
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var web: WebView
+    private lateinit var bridge: ArgusBridge
+
+    private val perms = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grant ->
+        // el JS espera este callback antes de abrir el micrófono
+        val ok = grant.values.all { it }
+        web.evaluateJavascript("window.onNativePerms($ok)", null)
+    }
+
+    override fun onCreate(s: Bundle?) {
+        super.onCreate(s)
+        web = WebView(this).apply {
+            setBackgroundColor(0xFF05080A.toInt())
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = true
+                cacheMode = WebSettings.LOAD_NO_CACHE
+            }
+            // assets servidos por https://appassets.androidplatform.net -> origen seguro
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest) =
+                    assetLoader.shouldInterceptRequest(r.url)
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(req: PermissionRequest) = req.grant(req.resources)
+            }
+        }
+        bridge = ArgusBridge(this, web)
+        web.addJavascriptInterface(bridge, "ArgusNative")
+        setContentView(web)
+        web.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+        perms.launch(arrayOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.CAMERA
+        ))
+    }
+
+    private val assetLoader by lazy {
+        WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
+    }
+
+    override fun onBackPressed() {
+        if (web.canGoBack()) web.goBack() else super.onBackPressed()
+    }
+}package com.argusrf.tactical
+
+import android.content.Context
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import com.argusrf.tactical.sensor.*
+import com.argusrf.tactical.voice.Transcriber
+import org.json.JSONObject
+
+class ArgusBridge(private val ctx: Context, private val web: WebView) {
+
+    private val audio = AudioSource()
+    private val wifi = WifiSource(ctx)
+    private val serial = SerialSdrSource(ctx)
+    private val voice = Transcriber(ctx)
+
+    /** El JS llama esto cada frame: devuelve 128 bins + dB, o null si no hay fuente. */
+    @JavascriptInterface
+    fun readSpectrum(): String? {
+        val f = audio.read() ?: serial.read() ?: return null
+        return JSONObject().put("bins", f.bins.joinToString(","))
+            .put("db", f.dbfs).put("src", f.source).toString()
+    }
+
+    /** Deauth: diferencia de APs visibles entre escaneos consecutivos. */
+    @JavascriptInterface
+    fun scanWifi(): String = wifi.deltaJson()
+
+    /** Rumbo magnético corregido, para el radar. */
+    @JavascriptInterface
+    fun heading(): Float = CompassSource.current()
+
+    @JavascriptInterface
+    fun startVoice() = voice.start { txt, final ->
+        web.post { web.evaluateJavascript(
+            "window.onTranscript(${JSONObject.quote(txt)}, $final)", null) }
+    }
+
+    @JavascriptInterface
+    fun stopVoice() = voice.stop()
+
+    @JavascriptInterface
+    fun requestUsb() = serial.requestPermission()
+}package com.argusrf.tactical.radar
+
+import kotlin.math.*
+
+data class Fix(val lat: Double, val lon: Double, val cep: Double, val pairs: Int)
+
+object Triangulator {
+    private const val R = 6378137.0
+
+    fun enu(lat: Double, lon: Double, lat0: Double, lon0: Double): DoubleArray {
+        val x = Math.toRadians(lon - lon0) * R * cos(Math.toRadians(lat0))
+        val y = Math.toRadians(lat - lat0) * R
+        return doubleArrayOf(x, y)
+    }
+
+    /** Líneas de rumbo -> intersecciones -> centroide + CEP. */
+    fun solve(obs: List<Triple<Double, Double, Double>>): Fix? {
+        val lat0 = obs.first().first; val lon0 = obs.first().second
+        val pts = mutableListOf<DoubleArray>()
+        for (i in obs.indices) for (j in i + 1 until obs.size) {
+            val a = enu(obs[i].first, obs[i].second, lat0, lon0)
+            val b = enu(obs[j].first, obs[j].second, lat0, lon0)
+            val u1 = doubleArrayOf(sin(Math.toRadians(obs[i].third)), cos(Math.toRadians(obs[i].third)))
+            val u2 = doubleArrayOf(sin(Math.toRadians(obs[j].third)), cos(Math.toRadians(obs[j].third)))
+            val den = u1[0] * u2[1] - u1[1] * u2[0]
+            if (abs(den) < 0.02) continue
+            val d = doubleArrayOf(b[0] - a[0], b[1] - a[1])
+            val t = (d[0] * u2[1] - d[1] * u2[0]) / den
+            if (t < 0 || t > 4000) continue
+            pts += doubleArrayOf(a[0] + t * u1[0], a[1] + t * u1[1])
+        }
+        if (pts.isEmpty()) return null
+        val cx = pts.map { it[0] }.average(); val cy = pts.map { it[1] }.average()
+        val cep = sqrt(pts.sumOf { (it[0] - cx).pow(2) + (it[1] - cy).pow(2) } / pts.size)
+        return Fix(lat0 + Math.toDegrees(cy / R), lon0 + Math.toDegrees(cx / (R * cos(Math.toRadians(lat0)))), cep, pts.size)
+    }
+}keytool -genkey -v -keystore argus.keystore -alias argus -keyalg RSA -keysize 2048 -validity 10000
+export KS_PASS=... KEY_PASS=...
+./gradlew assembleRelease
+# -> app/build/outputs/apk/release/app-release.apk

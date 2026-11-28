@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Argus" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">#05080A</item>
+        <item name="android:statusBarColor">#05080A</item>
+    </style>
+</resources>
