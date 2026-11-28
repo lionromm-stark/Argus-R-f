@@ -15,23 +15,28 @@ object Triangulator {
 
     fun solve(obs: List<Triple<Double, Double, Double>>): Fix? {
         if (obs.size < 2) return null
-        val lat0 = obs.first().first; val lon0 = obs.first().second
+        val lat0 = obs.first().first
+        val lon0 = obs.first().second
         val pts = mutableListOf<DoubleArray>()
         for (i in obs.indices) for (j in i + 1 until obs.size) {
-            val a = enu(obs[i].first, obs[i].second, lat0, lon0)
-            val b = enu(obs[j].first, obs[j].second, lat0, lon0)
-            val u1 = doubleArrayOf(sin(Math.toRadians(obs[i].third)), cos(Math.toRadians(obs[i].third)))
-            val u2 = doubleArrayOf(sin(Math.toRadians(obs[j].third)), cos(Math.toRadians(obs[j].third)))
-            val den = u1[0] * u2[1] - u1[1] * u2[0]
+            val a = enu(obs.get(i).first, obs.get(i).second, lat0, lon0)
+            val b = enu(obs.get(j).first, obs.get(j).second, lat0, lon0)
+            val u1x = sin(Math.toRadians(obs.get(i).third))
+            val u1y = cos(Math.toRadians(obs.get(i).third))
+            val u2x = sin(Math.toRadians(obs.get(j).third))
+            val u2y = cos(Math.toRadians(obs.get(j).third))
+            val den = u1x * u2y - u1y * u2x
             if (abs(den) < 0.02) continue
-            val d = doubleArrayOf(b[0] - a[0], b[1] - a[1])
-            val t = (d[0] * u2[1] - d[1] * u2[0]) / den
+            val dx = b.get(0) - a.get(0)
+            val dy = b.get(1) - a.get(1)
+            val t = (dx * u2y - dy * u2x) / den
             if (t < 0 || t > 4000) continue
-            pts += doubleArrayOf(a[0] + t * u1[0], a[1] + t * u1[1])
+            pts += doubleArrayOf(a.get(0) + t * u1x, a.get(1) + t * u1y)
         }
         if (pts.isEmpty()) return null
-        val cx = pts.map { it[0] }.average(); val cy = pts.map { it[1] }.average()
-        val cep = sqrt(pts.sumOf { (it[0] - cx).pow(2) + (it[1] - cy).pow(2) } / pts.size)
+        val cx = pts.map { it.get(0) }.average()
+        val cy = pts.map { it.get(1) }.average()
+        val cep = sqrt(pts.sumOf { (it.get(0) - cx).pow(2) + (it.get(1) - cy).pow(2) } / pts.size)
         return Fix(lat0 + Math.toDegrees(cy / R), lon0 + Math.toDegrees(cx / (R * cos(Math.toRadians(lat0)))), cep, pts.size)
     }
 }
