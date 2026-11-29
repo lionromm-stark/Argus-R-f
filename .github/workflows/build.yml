@@ -24,8 +24,8 @@ jobs:
 
       - name: Generar Keystore temporal y compilar Release APK
         env:
-          KS_PASS: argus1234
-          KEY_PASS: argus1234
+          KS_PASS: ${{ secrets.KS_PASS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
         run: |
           keytool -genkey -v -keystore argus.keystore -alias argus -keyalg RSA -keysize 2048 -validity 10000 -storepass $KS_PASS -keypass $KEY_PASS -dname "CN=ArgusRF, OU=Tactical, O=Argus, L=MX, ST=MOR, C=MX"
           gradle assembleRelease --info > build.log 2>&1 || (grep -E -C 2 "^e:|FAILURE|Exception" build.log | tail -n 30 && exit 1)
